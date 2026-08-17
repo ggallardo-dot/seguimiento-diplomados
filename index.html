@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rendimiento por diplomado</title>
+<style>
+  :root {
+    --bg: #0b0f19;
+    --panel: #11172a;
+    --border: #1f2740;
+    --text: #e7eaf3;
+    --muted: #8992ab;
+    --accent: #6d8cff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    padding: 32px;
+  }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .subtitle { color: var(--muted); font-size: 14px; margin: 0 0 24px; }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  .toolbar .grupo {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .toolbar label {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  select, input, button {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 14px;
+  }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.limpiar { background: transparent; color: var(--muted); }
+
+  .status {
+    color: var(--muted);
+    font-size: 13px;
+    margin-bottom: 20px;
+    display: block;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  th, td {
+    padding: 12px 16px;
+    text-align: right;
+    font-size: 14px;
+    white-space: nowrap;
+  }
+  th:first-child, td:first-child { text-align: left; }
+  th {
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    border-bottom: 1px solid var(--border);
+  }
+  tbody tr { border-bottom: 1px solid var(--border); }
+  tbody tr:hover { background: rgba(255,255,255,0.02); }
+  tfoot td { font-weight: 700; border-top: 2px solid var(--border); }
+  .dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 6px;
+  }
+  .empty-cell { color: #4a5170; }
+  .msg { color: var(--muted); padding: 24px; text-align: center; }
+  .error { color: #ff8080; padding: 24px; text-align: center; }
+  .tabla-wrap { overflow-x: auto; }
+</style>
+</head>
+<body>
+
+  <h1>Rendimiento por diplomado</h1>
+  <p class="subtitle" id="subtitulo">Cantidad de leads en cada etapa del proceso</p>
+
+  <div class="toolbar">
+    <div class="grupo">
+      <label for="filtroDiplomado">Diplomado</label>
+      <select id="filtroDiplomado"><option value="">Todos</option></select>
+    </div>
+    <div class="grupo">
+      <label for="filtroMes">Mes</label>
+      <select id="filtroMes"><option value="">Todos</option></select>
+    </div>
+    <div class="grupo">
+      <label for="fechaDesde">Desde</label>
+      <input type="date" id="fechaDesde">
+    </div>
+    <div class="grupo">
+      <label for="fechaHasta">Hasta</label>
+      <input type="date" id="fechaHasta">
+    </div>
+    <button class="limpiar" id="btnLimpiar">Limpiar filtros</button>
+    <button id="btnRefrescar">Actualizar ahora</button>
+  </div>
+  <span class="status" id="statusActualizacion">Cargando...</span>
+
+  <div id="contenedorTabla" class="tabla-wrap">
+    <p class="msg">Cargando datos...</p>
+  </div>
+
+<script>
+  // 1) Pega aquí la URL /exec que te da Apps Script al implementar el Web App
+  const API_URL = 'https://script.google.com/macros/s/AKfycbyeTCNxga3njnUNxopgY7Qbf3Icc9EQImHjrC43NvAROTJ0yFKHIA1a3zw-jkyNw0gd/exec';
+
+  // Se refresca solo cada 12 horas mientras la pestaña esté abierta
+  const INTERVALO_MS = 12 * 60 * 60 * 1000;
+
+  const colorPorEtapa = {
+    'Desistió': '#ff6b6b',
+    'Contacto WhatsApp': '#f4c95d',
+    'Matriculado': '#4fd6a0',
+    'Gestión de pago': '#8f7bf0',
+    'Esperar Beca': '#6d9dff',
+    'confirmar medio pago': '#c7a9f7',
+    'Beca enviada': '#7fe0b0',
+    'postular beca': '#f2a3a3',
+    'Kit institucional': '#e05fc2',
+    'Botiquín': '#4f8ff0',
+    'Alumni': '#f2954a',
+    'Interesado antes': '#b5763f'
+  };
+  const colorDefault = '#8992ab';
+
+  let datosBrutos = null; // respuesta cruda del Web App
+
+  async function cargarDatos() {
+    const status = document.getElementById('statusActualizacion');
+    status.textContent = 'Actualizando...';
+    try {
+      const res = await fetch(API_URL, { cache: 'no-store' });
+      const json = await res.json();
+      if (json.error) throw new Error(json.error);
+      datosBrutos = json;
+      poblarFiltros(json);
+      renderTabla();
+      const fecha = new Date(json.actualizado);
+      status.textContent = 'Última actualización: ' + fecha.toLocaleString('es-CL');
+    } catch (err) {
+      document.getElementById('contenedorTabla').innerHTML =
+        '<p class="error">No se pudo cargar la información. Revisa que API_URL apunte a tu Web App publicado.<br>' + err.message + '</p>';
+      status.textContent = 'Error al actualizar';
+    }
+  }
+
+  function poblarFiltros(json) {
+    const selDip = document.getElementById('filtroDiplomado');
+    const selMes = document.getElementById('filtroMes');
+    const dipPrevio = selDip.value;
+    const mesPrevio = selMes.value;
+
+    selDip.innerHTML = '<option value="">Todos</option>';
+    json.diplomados.forEach(d => {
+      const opt = document.createElement('option');
+      opt.value = d; opt.textContent = d;
+      selDip.appendChild(opt);
+    });
+    selDip.value = dipPrevio;
+
+    selMes.innerHTML = '<option value="">Todos</option>';
+    json.meses.forEach(m => {
+      const opt = document.createElement('option');
+      opt.value = m; opt.textContent = m;
+      selMes.appendChild(opt);
+    });
+    selMes.value = mesPrevio;
+  }
+
+  function registrosFiltrados() {
+    const dip = document.getElementById('filtroDiplomado').value;
+    const mes = document.getElementById('filtroMes').value;
+    const desde = document.getElementById('fechaDesde').value; // yyyy-mm-dd o ''
+    const hasta = document.getElementById('fechaHasta').value;
+
+    return datosBrutos.registros.filter(r => {
+      if (dip && r.diplomado !== dip) return false;
+      if (mes && r.mes !== mes) return false;
+      if ((desde || hasta) && r.dia) {
+        if (desde && r.dia < desde) return false;
+        if (hasta && r.dia > hasta) return false;
+      } else if (desde || hasta) {
+        // si hay filtro de fecha pero el registro no tiene fecha válida, se excluye
+        return false;
+      }
+      return true;
+    });
+  }
+
+  function agregar(registros) {
+    const porDiplomado = {}; // { diplomado: { leads, etapas: {etapa: n} } }
+    registros.forEach(r => {
+      if (!porDiplomado[r.diplomado]) porDiplomado[r.diplomado] = { leads: 0, etapas: {} };
+      porDiplomado[r.diplomado].leads++;
+      if (r.estado) {
+        porDiplomado[r.diplomado].etapas[r.estado] = (porDiplomado[r.diplomado].etapas[r.estado] || 0) + 1;
+      }
+    });
+    return Object.keys(porDiplomado)
+      .map(nombre => ({ nombre, leads: porDiplomado[nombre].leads, etapas: porDiplomado[nombre].etapas }))
+      .sort((a, b) => b.leads - a.leads);
+  }
+
+  function renderTabla() {
+    if (!datosBrutos) return;
+    const registros = registrosFiltrados();
+    const filas = agregar(registros);
+    const etapas = datosBrutos.etapas;
+    const contenedor = document.getElementById('contenedorTabla');
+
+    if (filas.length === 0) {
+      contenedor.innerHTML = '<p class="msg">No hay resultados para ese filtro.</p>';
+      return;
+    }
+
+    let totalLeads = 0;
+    const totalesEtapa = {};
+    etapas.forEach(e => totalesEtapa[e] = 0);
+
+    const filasHtml = filas.map(d => {
+      totalLeads += d.leads;
+      const celdas = etapas.map(et => {
+        const val = d.etapas[et] || 0;
+        totalesEtapa[et] += val;
+        return `<td>${val === 0 ? '<span class="empty-cell">0</span>' : val}</td>`;
+      }).join('');
+      return `<tr><td>${escapeHtml(d.nombre)}</td><td>${d.leads}</td>${celdas}</tr>`;
+    }).join('');
+
+    const headerEtapas = etapas.map(et =>
+      `<th><span class="dot" style="background:${colorPorEtapa[et] || colorDefault}"></span>${escapeHtml(et)}</th>`
+    ).join('');
+
+    const totalCeldas = etapas.map(et => `<td>${totalesEtapa[et]}</td>`).join('');
+
+    contenedor.innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>Diplomado</th>
+            <th>Leads</th>
+            ${headerEtapas}
+          </tr>
+        </thead>
+        <tbody>${filasHtml}</tbody>
+        <tfoot>
+          <tr>
+            <td>Total general</td>
+            <td>${totalLeads}</td>
+            ${totalCeldas}
+          </tr>
+        </tfoot>
+      </table>
+    `;
+  }
+
+  function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str;
+    return div.innerHTML;
+  }
+
+  document.getElementById('filtroDiplomado').addEventListener('change', renderTabla);
+  document.getElementById('filtroMes').addEventListener('change', renderTabla);
+  document.getElementById('fechaDesde').addEventListener('change', renderTabla);
+  document.getElementById('fechaHasta').addEventListener('change', renderTabla);
+  document.getElementById('btnRefrescar').addEventListener('click', cargarDatos);
+  document.getElementById('btnLimpiar').addEventListener('click', () => {
+    document.getElementById('filtroDiplomado').value = '';
+    document.getElementById('filtroMes').value = '';
+    document.getElementById('fechaDesde').value = '';
+    document.getElementById('fechaHasta').value = '';
+    renderTabla();
+  });
+
+  cargarDatos();
+  setInterval(cargarDatos, INTERVALO_MS);
+</script>
+</body>
+</html>
